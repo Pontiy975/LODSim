@@ -4,7 +4,7 @@ using System.Numerics;
 
 namespace LODSim.Core
 {
-    public sealed class LODSystem
+    public class LODSystem
     {
         public event Action<ILODSubject, LODLevel, LODLevel> LevelChanged;
 

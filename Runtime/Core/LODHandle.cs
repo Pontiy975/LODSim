@@ -2,7 +2,7 @@ using System;
 
 namespace LODSim.Core
 {
-    public sealed class LODHandle : IDisposable
+    public class LODHandle : IDisposable
     {
         private readonly LODSystem _system;
         private readonly LODEntry _entry;
@@ -20,7 +20,7 @@ namespace LODSim.Core
         public void Dispose() => _system.Unregister(_entry);
     }
 
-    internal sealed class LODEntry
+    internal class LODEntry
     {
         internal ILODSubject Subject { get; }
         internal LODLevel Level { get; set; }

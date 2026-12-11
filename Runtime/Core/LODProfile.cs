@@ -2,7 +2,7 @@ using System;
 
 namespace LODSim.Core
 {
-    public sealed class LODProfile
+    public class LODProfile
     {
         private readonly float _leaveOnlineSqr;
         private readonly float _enterOnlineSqr;

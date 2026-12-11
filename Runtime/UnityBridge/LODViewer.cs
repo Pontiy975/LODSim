@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace LODSim.UnityBridge
 {
-    public sealed class LODViewer : MonoBehaviour, ILODViewer
+    public class LODViewer : MonoBehaviour, ILODViewer
     {
         private LODSystem _system;
         private bool _added;

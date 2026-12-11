@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace LODSim.UnityBridge
 {
-    public sealed class LODAgent : MonoBehaviour, ILODSubject
+    public class LODAgent : MonoBehaviour, ILODSubject
     {
         private LODSystem _system;
         private LODHandle _handle;

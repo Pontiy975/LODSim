@@ -5,7 +5,7 @@ using UnityEngine;
 namespace LODSim.UnityBridge
 {
     [DefaultExecutionOrder(-100)]
-    public sealed class LODRunner : MonoBehaviour
+    public class LODRunner : MonoBehaviour
     {
         [SerializeField] private LODProfileAsset _profileAsset;
         [SerializeField, Min(0.01f)] private float _maxFrameDelta = 0.1f;
@@ -44,10 +44,7 @@ namespace LODSim.UnityBridge
             if (_profileAsset == null)
                 throw new InvalidOperationException("LODRunner has no profile asset assigned.");
 
-            LODSystem system = new(_profileAsset.ToProfile());
-            system.ExceptionHandler = HandleSubjectException;
-
-            return system;
+            return new(_profileAsset.ToProfile()) { ExceptionHandler = HandleSubjectException };
         }
 
         private static void HandleSubjectException(Exception exception, ILODSubject subject) =>
