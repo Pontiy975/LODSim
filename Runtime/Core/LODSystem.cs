@@ -7,6 +7,7 @@ namespace LODSim.Core
     public class LODSystem
     {
         public event Action<ILODSubject, LODLevel, LODLevel> LevelChanged;
+        public event Action<ILODSubject, Exception> Faulted;
 
         private readonly LODProfile _profile;
         private readonly Random _random;
@@ -15,6 +16,7 @@ namespace LODSim.Core
         private readonly List<LODEntry> _pending = new();
         private readonly List<LODEntry> _applyBuffer = new();
         private readonly List<ILODViewer> _viewers = new();
+        private readonly HashSet<ILODViewer> _faultedViewers = new();
 
         private Vector3[] _viewerPositions = new Vector3[4];
 
@@ -25,6 +27,10 @@ namespace LODSim.Core
 
         public LODProfile Profile => _profile;
         public Action<Exception, ILODSubject> ExceptionHandler { get; set; }
+
+        public float MinLevelTime { get; set; }
+
+        public bool ReturnOnlineWithoutViewers { get; set; }
 
         public LODSystem(LODProfile profile, int randomSeed = 0)
         {
@@ -46,6 +52,7 @@ namespace LODSim.Core
         {
             ThrowIfNull(viewer, nameof(viewer));
 
+            _faultedViewers.Remove(viewer);
             return _viewers.Remove(viewer);
         }
 
@@ -65,17 +72,31 @@ namespace LODSim.Core
                 _time += dt;
 
             bool hasViewers = _viewers.Count > 0;
-            bool evaluateAll = hasViewers && _time >= _nextEvaluationTime;
+            bool timeToEvaluate = _time >= _nextEvaluationTime;
 
-            if (hasViewers && (evaluateAll || _pending.Count > 0))
-                SnapshotViewerPositions();
+            if (hasViewers)
+            {
+                if (timeToEvaluate || _pending.Count > 0)
+                    SnapshotViewerPositions();
+            }
+            else
+            {
+                _viewerPositionCount = 0;
+            }
 
-            ApplyPending(hasViewers && !evaluateAll);
+            bool hasPositions = _viewerPositionCount > 0;
+            bool evaluateAll = timeToEvaluate && (hasViewers || ReturnOnlineWithoutViewers);
+
+            ApplyPending(hasPositions && !evaluateAll);
 
             if (evaluateAll)
             {
                 _nextEvaluationTime = _time + _profile.EvaluationInterval;
-                EvaluateAll();
+
+                if (hasPositions)
+                    EvaluateAll();
+                else if (ReturnOnlineWithoutViewers)
+                    ReturnAllOnline();
             }
 
             Tick();
@@ -89,6 +110,14 @@ namespace LODSim.Core
 
             entry.Removed = true;
             _needsCompaction = true;
+        }
+
+        internal bool ForceLevel(LODEntry entry, LODLevel to)
+        {
+            if (entry.Removed || entry.Faulted || entry.Level == to)
+                return false;
+
+            return ApplyTransition(entry, to);
         }
 
         private void ApplyPending(bool evaluateNew)
@@ -122,6 +151,19 @@ namespace LODSim.Core
                 EvaluateEntry(_entries[i]);
         }
 
+        private void ReturnAllOnline()
+        {
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                LODEntry entry = _entries[i];
+
+                if (entry.Removed || entry.Faulted || entry.Level == LODLevel.Online)
+                    continue;
+
+                ApplyTransition(entry, LODLevel.Online);
+            }
+        }
+
         private void EvaluateEntry(LODEntry entry)
         {
             if (entry.Removed || entry.Faulted || _viewerPositionCount == 0)
@@ -133,21 +175,63 @@ namespace LODSim.Core
             LODLevel target = _profile.Evaluate(GetMinSqrDistance(position), entry.Level);
 
             if (target != entry.Level)
+            {
+                if (target == LODLevel.Offline && !DwellElapsed(entry))
+                    return;
+
                 TryTransition(entry, target);
+                return;
+            }
+
+            if (entry.Level == LODLevel.Offline)
+                CheckOfflineAllowed(entry);
+        }
+
+        private void CheckOfflineAllowed(LODEntry entry)
+        {
+            if (!DwellElapsed(entry))
+                return;
+
+            if (!TryAsk(entry, LODLevel.Offline, out bool allowed))
+                return;
+
+            if (!allowed)
+                ApplyTransition(entry, LODLevel.Online);
         }
 
         private void TryTransition(LODEntry entry, LODLevel to)
         {
-            LODLevel from = entry.Level;
-
-            if (!TryApplyTransition(entry, from, to))
+            if (!TryAsk(entry, to, out bool allowed) || !allowed)
                 return;
 
-            float interval = _profile.GetTickInterval(to);
+            ApplyTransition(entry, to);
+        }
+
+        private bool ApplyTransition(LODEntry entry, LODLevel to)
+        {
+            if (entry.Transitioning)
+                return false;
+
+            LODLevel from = entry.Level;
+            entry.Transitioning = true;
+
+            try
+            {
+                entry.Subject.OnLODChanged(from, to);
+            }
+            catch (Exception exception)
+            {
+                entry.Transitioning = false;
+                Fault(entry, exception, partialTransition: true);
+                return false;
+            }
+
+            entry.Transitioning = false;
 
             entry.Level = to;
+            entry.ChangedAt = _time;
             entry.LastTickTime = _time;
-            entry.NextTickTime = _time + interval * (0.5 + _random.NextDouble());
+            entry.NextTickTime = _time + _profile.GetTickInterval(to) * (0.5 + _random.NextDouble());
 
             try
             {
@@ -155,8 +239,10 @@ namespace LODSim.Core
             }
             catch (Exception exception)
             {
-                ExceptionHandler?.Invoke(exception, entry.Subject);
+                ReportException(exception, entry.Subject);
             }
+
+            return true;
         }
 
         private void Tick()
@@ -200,6 +286,9 @@ namespace LODSim.Core
             _needsCompaction = false;
         }
 
+        private bool DwellElapsed(LODEntry entry) =>
+            MinLevelTime <= 0f || _time - entry.ChangedAt >= MinLevelTime;
+
         private bool TryGetPosition(LODEntry entry, out Vector3 position)
         {
             try
@@ -210,24 +299,22 @@ namespace LODSim.Core
             catch (Exception exception)
             {
                 position = default;
-                Fault(entry, exception);
+                Fault(entry, exception, partialTransition: false);
                 return false;
             }
         }
 
-        private bool TryApplyTransition(LODEntry entry, LODLevel from, LODLevel to)
+        private bool TryAsk(LODEntry entry, LODLevel to, out bool allowed)
         {
             try
             {
-                if (!entry.Subject.CanChangeLOD(to))
-                    return false;
-
-                entry.Subject.OnLODChanged(from, to);
+                allowed = entry.Subject.CanChangeLOD(to);
                 return true;
             }
             catch (Exception exception)
             {
-                Fault(entry, exception);
+                allowed = false;
+                Fault(entry, exception, partialTransition: false);
                 return false;
             }
         }
@@ -240,14 +327,50 @@ namespace LODSim.Core
             }
             catch (Exception exception)
             {
-                Fault(entry, exception);
+                Fault(entry, exception, partialTransition: false);
             }
         }
 
-        private void Fault(LODEntry entry, Exception exception)
+        private void Fault(LODEntry entry, Exception exception, bool partialTransition)
         {
+            if (entry.Faulted)
+                return;
+
             entry.Faulted = true;
-            ExceptionHandler?.Invoke(exception, entry.Subject);
+            ReportException(exception, entry.Subject);
+
+            if (partialTransition || entry.Level == LODLevel.Offline)
+            {
+                try
+                {
+                    entry.Subject.OnLODChanged(LODLevel.Offline, LODLevel.Online);
+                }
+                catch (Exception restoreException)
+                {
+                    ReportException(restoreException, entry.Subject);
+                }
+
+                entry.Level = LODLevel.Online;
+                entry.ChangedAt = _time;
+            }
+
+            try
+            {
+                Faulted?.Invoke(entry.Subject, exception);
+            }
+            catch (Exception handlerException)
+            {
+                ReportException(handlerException, entry.Subject);
+            }
+        }
+
+        private void ReportException(Exception exception, ILODSubject subject)
+        {
+            try
+            {
+                ExceptionHandler?.Invoke(exception, subject);
+            }
+            catch { }
         }
 
         private void SnapshotViewerPositions()
@@ -261,14 +384,20 @@ namespace LODSim.Core
 
             for (int i = 0; i < count; i++)
             {
+                ILODViewer viewer = _viewers[i];
+
                 try
                 {
-                    _viewerPositions[written] = _viewers[i].Position;
+                    _viewerPositions[written] = viewer.Position;
                     written++;
+
+                    if (_faultedViewers.Count > 0)
+                        _faultedViewers.Remove(viewer);
                 }
                 catch (Exception exception)
                 {
-                    ExceptionHandler?.Invoke(exception, null);
+                    if (_faultedViewers.Add(viewer))
+                        ReportException(exception, null);
                 }
             }
 

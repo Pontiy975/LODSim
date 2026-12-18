@@ -9,6 +9,10 @@ namespace LODSim.UnityBridge
     {
         [SerializeField] private LODProfileAsset _profileAsset;
         [SerializeField, Min(0.01f)] private float _maxFrameDelta = 0.1f;
+        [Tooltip("Minimum seconds a unit stays at its level before it may go Offline or be returned Online by a CanChangeLOD(Offline) veto. 0 disables.")]
+        [SerializeField, Min(0f)] private float _minLevelTime = 1f;
+        [Tooltip("When no viewer is available, bring all Offline units back Online instead of leaving them frozen.")]
+        [SerializeField] private bool _returnOnlineWithoutViewers;
 
         private LODSystem _system;
 
@@ -44,7 +48,12 @@ namespace LODSim.UnityBridge
             if (_profileAsset == null)
                 throw new InvalidOperationException("LODRunner has no profile asset assigned.");
 
-            return new(_profileAsset.ToProfile()) { ExceptionHandler = HandleSubjectException };
+            return new(_profileAsset.ToProfile())
+            {
+                ExceptionHandler = HandleSubjectException,
+                MinLevelTime = _minLevelTime,
+                ReturnOnlineWithoutViewers = _returnOnlineWithoutViewers
+            };
         }
 
         private static void HandleSubjectException(Exception exception, ILODSubject subject) =>

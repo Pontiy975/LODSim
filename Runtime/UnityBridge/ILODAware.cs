@@ -11,7 +11,9 @@ namespace LODSim.UnityBridge
     public interface ILODSimulated : ILODAware
     {
         public Vector3 Position { get; }
+
         public bool CanChangeLOD(LODLevel to);
+
         public void OnLODTick(LODLevel level, float dt);
     }
 }

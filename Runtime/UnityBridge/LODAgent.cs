@@ -11,7 +11,7 @@ namespace LODSim.UnityBridge
         private LODHandle _handle;
 
         private ILODSimulated _simulated;
-        private ILODAware[] _aware = Array.Empty<ILODAware>();
+        private readonly List<ILODAware> _aware = new();
 
         public LODLevel CurrentLevel { get; private set; } = LODLevel.Online;
 
@@ -32,6 +32,62 @@ namespace LODSim.UnityBridge
                 TryRegister();
         }
 
+        public bool ForceLevel(LODLevel level)
+        {
+            if (_simulated == null)
+                return false;
+
+            if (_handle != null)
+                return _handle.ForceLevel(level);
+
+            if (level == CurrentLevel)
+                return false;
+
+            OnLODChanged(CurrentLevel, level);
+            return true;
+        }
+
+        public void Attach(ILODAware aware)
+        {
+            if (aware == null || ReferenceEquals(aware, _simulated) || _aware.Contains(aware))
+                return;
+
+            _aware.Add(aware);
+
+            if (CurrentLevel != LODLevel.Online)
+                NotifySafe(aware, LODLevel.Online, CurrentLevel);
+        }
+
+        public void Detach(ILODAware aware)
+        {
+            if (aware == null || !_aware.Remove(aware))
+                return;
+
+            if (CurrentLevel != LODLevel.Online)
+                NotifySafe(aware, CurrentLevel, LODLevel.Online);
+        }
+
+        public void RefreshAware()
+        {
+            ILODAware[] found = GetComponentsInChildren<ILODAware>(true);
+            List<ILODAware> previous = new(_aware);
+
+            _aware.Clear();
+
+            for (int i = 0; i < found.Length; i++)
+            {
+                ILODAware component = found[i];
+
+                if (ReferenceEquals(component, _simulated))
+                    continue;
+
+                _aware.Add(component);
+
+                if (CurrentLevel != LODLevel.Online && !previous.Contains(component))
+                    NotifySafe(component, LODLevel.Online, CurrentLevel);
+            }
+        }
+
         private void Awake()
         {
             ILODSimulated[] owners = GetComponentsInChildren<ILODSimulated>(true);
@@ -46,15 +102,14 @@ namespace LODSim.UnityBridge
             _simulated = owners[0];
 
             ILODAware[] all = GetComponentsInChildren<ILODAware>(true);
-            List<ILODAware> others = new(all.Length);
+
+            _aware.Clear();
 
             for (int i = 0; i < all.Length; i++)
             {
                 if (!ReferenceEquals(all[i], _simulated))
-                    others.Add(all[i]);
+                    _aware.Add(all[i]);
             }
-
-            _aware = others.ToArray();
         }
 
         private void OnEnable() => TryRegister();
@@ -85,8 +140,25 @@ namespace LODSim.UnityBridge
 
         private void NotifyAware(LODLevel from, LODLevel to)
         {
-            for (int i = 0; i < _aware.Length; i++)
-                _aware[i].OnLODChanged(from, to);
+            if (_aware.Count == 0)
+                return;
+
+            ILODAware[] snapshot = _aware.ToArray();
+
+            for (int i = 0; i < snapshot.Length; i++)
+                NotifySafe(snapshot[i], from, to);
+        }
+
+        private void NotifySafe(ILODAware target, LODLevel from, LODLevel to)
+        {
+            try
+            {
+                target.OnLODChanged(from, to);
+            }
+            catch (Exception exception)
+            {
+                Debug.LogException(exception, target as UnityEngine.Object);
+            }
         }
 
         private void TryRegister()

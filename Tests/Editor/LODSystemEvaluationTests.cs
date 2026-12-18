@@ -49,5 +49,29 @@ namespace LODSim.Tests.Editor
 
             Assert.AreEqual(LODLevel.Online, handle.Level);
         }
+
+        [Test]
+        public void Update_SubjectMovesThroughHysteresisBand_LevelChangesOnlyAtThresholds()
+        {
+            LODSystem system = new(Create());
+            system.AddViewer(new FakeViewer(Vector3.Zero));
+            FakeSubject subject = new() { Position = new(OnlineDistance + Hysteresis - 10f, 0, 0) }; // 160
+            LODHandle handle = system.Register(subject);
+
+            system.Update(EvaluationInterval);
+            Assert.AreEqual(LODLevel.Online, handle.Level);
+
+            subject.Position = new(OnlineDistance + Hysteresis + 1f, 0, 0); // 171
+            system.Update(EvaluationInterval);
+            Assert.AreEqual(LODLevel.Offline, handle.Level);
+
+            subject.Position = new(OnlineDistance + Hysteresis - 10f, 0, 0); // 160 again
+            system.Update(EvaluationInterval);
+            Assert.AreEqual(LODLevel.Offline, handle.Level);
+
+            subject.Position = new(OnlineDistance - 1f, 0, 0); // 149
+            system.Update(EvaluationInterval);
+            Assert.AreEqual(LODLevel.Online, handle.Level);
+        }
     }
 }
